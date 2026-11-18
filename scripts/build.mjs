@@ -127,6 +127,55 @@ ${renderPages(g, prefix)}
       </div>`;
 }
 
+// ---------- hours (data/hours.json → both pages + structured data) ----------
+// The one place to change opening hours and closing days.
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const DAY_JA = { Monday: '月', Tuesday: '火', Wednesday: '水', Thursday: '木', Friday: '金', Saturday: '土', Sunday: '日' };
+const hours = readJson('data/hours.json');
+for (const meal of ['lunch', 'dinner']) {
+  const h = hours[meal];
+  if (!h) { errors.push(`hours.json: ${meal} がありません`); continue; }
+  for (const k of ['open', 'close', 'lastOrder']) {
+    if (!/^\d{1,2}:\d{2}$/.test(h[k] ?? '')) errors.push(`hours.json: ${meal}.${k} の時刻が不正です (${h[k]})`);
+  }
+  if (!Array.isArray(h.closed) || h.closed.some((d) => !DAYS.includes(d))) {
+    errors.push(`hours.json: ${meal}.closed は ${DAYS.join(', ')} の配列にしてください`);
+    h.closed = [];
+  }
+  h.closed = DAYS.filter((d) => h.closed.includes(d)); // week order
+}
+const lunch = hours.lunch ?? { closed: [] };
+const dinner = hours.dinner ?? { closed: [] };
+// ["Tuesday","Wednesday"] → 火曜日・水曜日 / Tuesdays and Wednesdays
+const daysJa = (ds) => ds.map((d) => `${DAY_JA[d]}曜日`).join('・');
+const daysEn = (ds) => {
+  const p = ds.map((d) => `${d}s`);
+  return p.length < 2 ? p.join('') : `${p.slice(0, -1).join(', ')} and ${p.at(-1)}`;
+};
+const sameClosed = lunch.closed.join() === dinner.closed.join();
+const closedJa = (ds) => (ds.length ? `定休日　${daysJa(ds)}` : '定休日なし');
+const closedEn = (ds) => (ds.length ? `Closed on ${daysEn(ds)}` : 'Open every day');
+const summaryJa = sameClosed
+  ? daysJa(lunch.closed) || 'なし'
+  : `昼 ${daysJa(lunch.closed) || 'なし'}／夜 ${daysJa(dinner.closed) || 'なし'}`;
+const summaryEn = sameClosed
+  ? daysEn(lunch.closed) || 'None'
+  : `lunch ${daysEn(lunch.closed) || 'none'}, dinner ${daysEn(dinner.closed) || 'none'}`;
+const hoursText = {
+  '{{LUNCH}}': `${lunch.open} – ${lunch.close}`,
+  '{{LUNCH_LO}}': lunch.lastOrder,
+  '{{DINNER}}': `${dinner.open} – ${dinner.close}`,
+  '{{DINNER_LO}}': dinner.lastOrder,
+  '{{CLOSED_JA}}': summaryJa,
+  '{{CLOSED_LUNCH_JA}}': closedJa(lunch.closed),
+  '{{CLOSED_DINNER_JA}}': closedJa(dinner.closed),
+  '{{CLOSED_EN}}': summaryEn,
+  '{{CLOSED_NOTE_EN}}': sameClosed ? closedEn(lunch.closed) : `Closed: ${summaryEn}`,
+  '{{CLOSED_LUNCH_EN}}': closedEn(lunch.closed),
+  '{{CLOSED_DINNER_EN}}': closedEn(dinner.closed),
+};
+const openDays = (h) => DAYS.filter((d) => !h.closed.includes(d));
+
 // ---------- structured data ----------
 const jsonld = {
   '@context': 'https://schema.org',
@@ -149,8 +198,8 @@ const jsonld = {
   geo: { '@type': 'GeoCoordinates', latitude: 34.38858, longitude: 131.20038 },
   sameAs: ['https://www.instagram.com/hamaya_senzaki/'],
   openingHoursSpecification: [
-    { '@type': 'OpeningHoursSpecification', dayOfWeek: ['Monday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'], opens: '11:30', closes: '15:00' },
-    { '@type': 'OpeningHoursSpecification', dayOfWeek: ['Monday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'], opens: '18:00', closes: '22:00' },
+    { '@type': 'OpeningHoursSpecification', dayOfWeek: openDays(lunch), opens: lunch.open, closes: lunch.close },
+    { '@type': 'OpeningHoursSpecification', dayOfWeek: openDays(dinner), opens: dinner.open, closes: dinner.close },
   ],
 };
 
@@ -177,7 +226,13 @@ const renderPage = (file, prefix, extra = {}) => {
     // NOINDEX=1 while the site is a preview, so search engines don't index the draft
     .replace('<!--ROBOTS-->', process.env.NOINDEX ? '<meta name="robots" content="noindex, nofollow">' : '')
     .replaceAll('{{VERSION}}', version);
+  for (const [marker, value] of Object.entries(hoursText)) out = out.replaceAll(marker, value);
   for (const [marker, value] of Object.entries(extra)) out = out.replace(marker, value);
+  const left = out.match(/\{\{[A-Z_]+\}\}/g);
+  if (left) {
+    console.error(`ビルドを中止しました: ${file} に置き換えられていない ${[...new Set(left)].join(' ')} があります`);
+    process.exit(1);
+  }
   return out;
 };
 const html = renderPage('index.html', '', {
