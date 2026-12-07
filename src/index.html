@@ -49,7 +49,7 @@
   <div class="global-nav-info">
     <p class="gn-name"><span>活魚料理・うに釜めし</span>浜屋</p>
     <p>〒759-4106 山口県長門市仙崎4137-5</p>
-    <p>昼 {{LUNCH}}（L.O. {{LUNCH_LO}}）<br>夜 {{DINNER}}（L.O. {{DINNER_LO}}）<br>定休日 {{CLOSED_JA}}</p>
+    <p>{{HOURS_LINES_JA}}<br>定休日 {{CLOSED_JA}}</p>
     <p class="gn-tel">ご予約 <a href="tel:0837-26-1436">0837-26-1436</a></p>
     <a class="gn-ig" href="https://www.instagram.com/hamaya_senzaki/" target="_blank" rel="noopener">Instagram</a>
   </div>
@@ -86,8 +86,7 @@
       <div class="hours-card">
         <h2 class="eyebrow-h" id="hours-h"><span class="en">Hours</span>営業時間</h2>
         <dl class="hours-times">
-          <div><dt>昼</dt><dd>{{LUNCH}}<small>L.O. {{LUNCH_LO}}</small></dd><dd class="closed">{{CLOSED_LUNCH_JA}}</dd></div>
-          <div><dt>夜</dt><dd>{{DINNER}}<small>L.O. {{DINNER_LO}}</small></dd><dd class="closed">{{CLOSED_DINNER_JA}}</dd></div>
+          {{HOURS_ROWS_JA}}
         </dl>
         <p class="note">連休・臨時休業などは、お知らせをご確認ください。</p>
       </div>
@@ -194,7 +193,7 @@
         <dl class="info-list">
           <div><dt>店名</dt><dd>活魚料理・うに釜めし 浜屋</dd></div>
           <div><dt>住所</dt><dd>〒759-4106<br>山口県長門市仙崎4137-5</dd></div>
-          <div><dt>営業時間</dt><dd>昼 {{LUNCH}}（L.O. {{LUNCH_LO}}）<br>夜 {{DINNER}}（L.O. {{DINNER_LO}}）</dd></div>
+          <div><dt>営業時間</dt><dd>{{HOURS_LINES_JA}}</dd></div>
           <div><dt>定休日</dt><dd>{{CLOSED_JA}}<br><small>連休等は変更になる場合がございます。お知らせ・Instagramをご確認ください。</small></dd></div>
           <div><dt>お席</dt><dd>座敷 26席 ／ テーブル 10席 ／ カウンター 6席</dd></div>
           <div><dt>アクセス</dt><dd>センザキッチンから徒歩約1分<br>JR仙崎駅から徒歩約3分<br>金子みすゞ記念館から徒歩約7分</dd></div>
@@ -240,6 +239,15 @@
     <p class="copy">Copyright &copy; Hamaya All Rights Reserved.</p>
   </div>
 </footer>
+
+<dialog class="news-dialog" aria-labelledby="news-dialog-title">
+  <div class="news-dialog-inner">
+    <button type="button" class="news-dialog-close" aria-label="閉じる">閉じる</button>
+    <p class="news-date"></p>
+    <h3 class="news-dialog-title" id="news-dialog-title"></h3>
+    <div class="news-dialog-body"></div>
+  </div>
+</dialog>
 
 <dialog class="viewer" aria-label="お品書きの拡大表示">
   <div class="viewer-bar">

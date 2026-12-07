@@ -2,7 +2,7 @@
  * 浜屋 ホームページ管理（お知らせ・お品書き）
  *
  * Google Apps Script の Web アプリ。開いた人の Google アカウントを確認し、
- * 許可された人だけが data/news.json・data/menu.json・メニュー画像を
+ * 許可された人だけが data/news.json・data/menu.json・メニュー画像・お知らせの写真を
  * GitHub に直接コミットできる。push で Cloudflare（Workers Builds）が動いてサイトに反映される。
  *
  * スクリプト プロパティ:
@@ -25,8 +25,15 @@ const COMMIT_IDENTITY = { name: 'hamaya-admin', email: 'takeko1155@users.noreply
 const NEWS_PATH = 'data/news.json';
 const MENU_PATH = 'data/menu.json';
 const MENU_DIR = 'src/assets/menu'; // full images; thumbnails live in MENU_DIR/thumb
+const NEWS_DIR = 'src/assets/news'; // one optional photo per notice
+// Menu sections, in the order the site shows them. An empty section is hidden on the site.
+const MENU_GROUPS = [
+  { key: 'main', label: 'お食事' },
+  { key: 'morning', label: '朝定食' },
+  { key: 'night', label: '夜' },
+];
 
-const LIMITS = { newsMax: 30, title: 30, body: 300, pages: 20, alt: 30, imageBytes: 1.5 * 1024 * 1024 };
+const LIMITS = { newsMax: 30, title: 30, body: 300, pages: 30, alt: 30, imageBytes: 1.5 * 1024 * 1024 };
 
 // ---------- web app ----------
 
@@ -38,6 +45,7 @@ function doGet() {
   t.email = email;
   t.limits = LIMITS;
   t.siteUrl = SITE_URL;
+  t.groups = MENU_GROUPS;
   return t
     .evaluate()
     .setTitle('浜屋 ホームページ管理')
@@ -51,27 +59,46 @@ function loadData() {
   const news = JSON.parse(readFile_(NEWS_PATH, head.sha));
   const menu = JSON.parse(readFile_(MENU_PATH, head.sha));
   const raw = `https://raw.githubusercontent.com/${REPO}/${head.sha}/src/`;
-  const pages = menu.main.pages.map((p) => ({
-    src: p.src,
-    alt: p.alt || '',
-    thumb: raw + p.src.replace(/([^/]+)$/, 'thumb/$1'),
-    full: raw + p.src,
-  }));
+  const pages = [];
+  for (const g of MENU_GROUPS) {
+    for (const p of (menu[g.key] && menu[g.key].pages) || []) {
+      pages.push({
+        group: g.key,
+        src: p.src,
+        alt: p.alt || '',
+        thumb: raw + p.src.replace(/([^/]+)$/, 'thumb/$1'),
+        full: raw + p.src,
+      });
+    }
+  }
   return {
     baseSha: head.sha,
-    news: news.map((n) => ({ date: n.date, title: n.title, body: (n.body || []).join('\n\n') })),
+    news: news.map((n) => ({
+      date: n.date,
+      title: n.title,
+      body: (n.body || []).join('\n\n'),
+      image: n.image || '',
+      imageUrl: n.image ? raw + n.image : '',
+    })),
     pages,
   };
 }
 
 /**
  * Replace the whole news list.
- * @param {{date:string,title:string,body:string}[]} items
+ * Each item's image is '' (none), the path of a photo it already has, or {data} (a new base64 JPEG
+ * already resized in the browser).
+ * @param {{date:string,title:string,body:string,image:(string|{data:string})}[]} items
  * @param {string} baseSha commit the screen was loaded from (detects edits made elsewhere)
  */
 function saveNews(items, baseSha) {
   const editor = assertAllowed_();
   if (!Array.isArray(items) || items.length > LIMITS.newsMax) throw new Error(`お知らせは${LIMITS.newsMax}件までです。`);
+  const current = JSON.parse(readFile_(NEWS_PATH, baseSha));
+  const existing = new Set(current.map((n) => n.image).filter(Boolean));
+  const kept = new Set();
+  const changes = [];
+  const stamp = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd-HHmmss');
   const clean = items.map((it, i) => {
     const no = `${i + 1}件目`;
     const date = String(it.date || '');
@@ -82,20 +109,34 @@ function saveNews(items, baseSha) {
     const body = plain_(it.body).trim();
     if (body.length > LIMITS.body) throw new Error(`${no}：本文は${LIMITS.body}文字までです。`);
     if (hasUrl_(title + body)) throw new Error(`${no}：リンク（URL）は入れられません。`);
-    return { date, title, body: body ? body.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean) : [] };
+    const item = { date, title, body: body ? body.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean) : [] };
+    const img = it.image;
+    if (img && typeof img === 'object') {
+      const name = `news-${stamp}-${i + 1}.jpg`;
+      changes.push({ path: `${NEWS_DIR}/${name}`, bytes: jpegBytes_(img.data, no) });
+      item.image = `assets/news/${name}`;
+    } else if (img) {
+      if (!existing.has(img)) throw new Error(`${no}：写真が見つかりません。画面を読み込み直してください。`);
+      kept.add(img);
+      item.image = img;
+    }
+    return item;
   });
   clean.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
-  const sha = commit_(baseSha, `お知らせを更新（${editor}）`, [
-    { path: NEWS_PATH, text: JSON.stringify(clean, null, 2) + '\n' },
-  ]);
+  // photos no longer used are removed (GitHub history keeps them as a backup)
+  for (const src of existing) {
+    if (!kept.has(src)) changes.push({ path: `src/${src}`, remove: true });
+  }
+  changes.push({ path: NEWS_PATH, text: JSON.stringify(clean, null, 2) + '\n' });
+  const sha = commit_(baseSha, `お知らせを更新（${editor}）`, changes);
   return { ok: true, sha };
 }
 
 /**
  * Replace the menu page list.
- * Each page is either an existing one ({src, alt}) or a new upload ({image:{full,thumb}, alt}),
- * where full/thumb are base64 JPEGs already resized in the browser.
+ * Each page is either an existing one ({src, alt, group}) or a new upload ({image:{full,thumb}, alt, group}),
+ * where full/thumb are base64 JPEGs already resized in the browser and group is a MENU_GROUPS key.
  */
 function saveMenu(pages, baseSha) {
   const editor = assertAllowed_();
@@ -103,7 +144,9 @@ function saveMenu(pages, baseSha) {
   if (pages.length > LIMITS.pages) throw new Error(`お品書きは${LIMITS.pages}ページまでです。`);
 
   const current = JSON.parse(readFile_(MENU_PATH, baseSha));
-  const existing = new Set(current.main.pages.map((p) => p.src));
+  const existing = new Set();
+  for (const g of MENU_GROUPS) ((current[g.key] && current[g.key].pages) || []).forEach((p) => existing.add(p.src));
+  const groupKeys = MENU_GROUPS.map((g) => g.key);
   const changes = [];
   const kept = new Set();
   const stamp = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd-HHmmss');
@@ -113,6 +156,8 @@ function saveMenu(pages, baseSha) {
     const alt = plain_(p.alt).replace(/\n/g, ' ').trim();
     if (alt.length > LIMITS.alt) throw new Error(`${no}：ページ名は${LIMITS.alt}文字までです。`);
     if (hasUrl_(alt)) throw new Error(`${no}：リンク（URL）は入れられません。`);
+    if (!groupKeys.includes(p.group)) throw new Error(`${no}：区分を選んでください。`);
+    const group = p.group;
 
     if (p.image) {
       const full = jpegBytes_(p.image.full, no);
@@ -120,11 +165,11 @@ function saveMenu(pages, baseSha) {
       const name = `menu-${stamp}-${i + 1}.jpg`;
       changes.push({ path: `${MENU_DIR}/${name}`, bytes: full });
       changes.push({ path: `${MENU_DIR}/thumb/${name}`, bytes: thumb });
-      return { src: `assets/menu/${name}`, alt };
+      return { group, src: `assets/menu/${name}`, alt };
     }
     if (!existing.has(p.src)) throw new Error(`${no}：画像が見つかりません。画面を読み込み直してください。`);
     kept.add(p.src);
-    return { src: p.src, alt };
+    return { group, src: p.src, alt };
   });
 
   // images no longer used are removed (GitHub history keeps them as a backup)
@@ -134,8 +179,11 @@ function saveMenu(pages, baseSha) {
     changes.push({ path: `src/${src.replace(/([^/]+)$/, 'thumb/$1')}`, remove: true });
   }
 
-  current.main.pages = next;
-  changes.push({ path: MENU_PATH, text: JSON.stringify(current, null, 2) + '\n' });
+  const menu = {};
+  for (const g of MENU_GROUPS) {
+    menu[g.key] = { label: g.label, pages: next.filter((p) => p.group === g.key).map((p) => ({ src: p.src, alt: p.alt })) };
+  }
+  changes.push({ path: MENU_PATH, text: JSON.stringify(menu, null, 2) + '\n' });
   const sha = commit_(baseSha, `お品書きを更新（${editor}）`, changes);
   return { ok: true, sha };
 }

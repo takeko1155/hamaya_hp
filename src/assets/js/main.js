@@ -87,26 +87,28 @@
     window.addEventListener('load', () => slides.forEach((_, i) => load(i)));
   }
 
-  // --- menu tabs ---
-  const tabs = [...document.querySelectorAll('.menu-tab')];
-  const selectTab = (tab) => {
-    tabs.forEach((t) => {
-      const on = t === tab;
-      t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
-      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+  // --- news: open each notice in a popup instead of expanding the list ---
+  // (without JS, or without <dialog> support, the <details> just opens in place)
+  const newsDialog = document.querySelector('.news-dialog');
+  if (newsDialog && typeof newsDialog.showModal === 'function') {
+    const nTitle = newsDialog.querySelector('.news-dialog-title');
+    const nDate = newsDialog.querySelector('.news-date');
+    const nBody = newsDialog.querySelector('.news-dialog-body');
+    document.querySelectorAll('.news-item details > summary').forEach((summary) => {
+      summary.addEventListener('click', (e) => {
+        e.preventDefault();
+        nDate.textContent = summary.querySelector('.news-date').textContent;
+        nTitle.textContent = summary.querySelector('.news-title').textContent;
+        nBody.innerHTML = summary.nextElementSibling.innerHTML;
+        nBody.querySelectorAll('img').forEach((img) => img.removeAttribute('loading'));
+        newsDialog.showModal();
+        newsDialog.scrollTop = 0;
+      });
     });
-  };
-  tabs.forEach((tab, i) => {
-    tab.addEventListener('click', () => selectTab(tab));
-    tab.addEventListener('keydown', (e) => {
-      const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-      if (!d) return;
-      const next = tabs[(i + d + tabs.length) % tabs.length];
-      selectTab(next);
-      next.focus();
-    });
-  });
+    newsDialog.querySelector('.news-dialog-close').addEventListener('click', () => newsDialog.close());
+    // tap outside the box closes it
+    newsDialog.addEventListener('click', (e) => { if (e.target === newsDialog) newsDialog.close(); });
+  }
 
   // --- menu viewer ---
   const viewer = document.querySelector('.viewer');

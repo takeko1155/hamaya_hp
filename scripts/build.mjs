@@ -27,7 +27,70 @@ const fmtDate = (iso) => iso.replaceAll('-', '.');
 const todayJst = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 const daysAgo = (iso) => (Date.parse(todayJst) - Date.parse(iso)) / 86400e3;
 
+// ---------- hours (data/hours.json → both pages + structured data) ----------
+// The one place to change opening hours and closing days. morning is optional.
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const DAY_JA = { Monday: '月', Tuesday: '火', Wednesday: '水', Thursday: '木', Friday: '金', Saturday: '土', Sunday: '日' };
+const MEALS = [
+  { key: 'morning', ja: '朝', en: 'Breakfast', optional: true },
+  { key: 'lunch', ja: '昼', en: 'Lunch' },
+  { key: 'dinner', ja: '夜', en: 'Dinner' },
+];
+const hours = readJson('data/hours.json');
+const meals = [];
+for (const m of MEALS) {
+  const h = hours[m.key];
+  if (!h) {
+    if (!m.optional) errors.push(`hours.json: ${m.key} がありません`);
+    continue;
+  }
+  for (const k of ['open', 'close', 'lastOrder']) {
+    if (k === 'lastOrder' && h[k] == null) continue; // last order is optional
+    if (!/^\d{1,2}:\d{2}$/.test(h[k] ?? '')) errors.push(`hours.json: ${m.key}.${k} の時刻が不正です (${h[k]})`);
+  }
+  if (!Array.isArray(h.closed) || h.closed.some((d) => !DAYS.includes(d))) {
+    errors.push(`hours.json: ${m.key}.closed は ${DAYS.join(', ')} の配列にしてください`);
+    h.closed = [];
+  }
+  meals.push({ ...m, ...h, closed: DAYS.filter((d) => h.closed.includes(d)) }); // week order
+}
+const mealOf = (key) => meals.find((m) => m.key === key);
+const span = (m) => `${m.open} – ${m.close}`;
+
+// ["Tuesday","Wednesday"] → 火曜日・水曜日 / Tuesdays and Wednesdays
+const daysJa = (ds) => ds.map((d) => `${DAY_JA[d]}曜日`).join('・');
+const daysEn = (ds) => {
+  const p = ds.map((d) => `${d}s`);
+  return p.length < 2 ? p.join('') : `${p.slice(0, -1).join(', ')} and ${p.at(-1)}`;
+};
+const sameClosed = meals.every((m) => m.closed.join() === meals[0].closed.join());
+const closedJa = (ds) => (ds.length ? `定休日　${daysJa(ds)}` : '定休日なし');
+const closedEn = (ds) => (ds.length ? `Closed on ${daysEn(ds)}` : 'Open every day');
+const summaryJa = sameClosed
+  ? daysJa(meals[0]?.closed ?? []) || 'なし'
+  : meals.map((m) => `${m.ja} ${daysJa(m.closed) || 'なし'}`).join('／');
+const summaryEn = sameClosed
+  ? daysEn(meals[0]?.closed ?? []) || 'None'
+  : meals.map((m) => `${m.en.toLowerCase()} ${daysEn(m.closed) || 'none'}`).join(', ');
+
+const hoursText = {
+  // 朝 7:00 – 9:00<br>昼 11:30 – 15:00（L.O. 14:30）<br>…
+  '{{HOURS_LINES_JA}}': meals.map((m) => `${m.ja} ${span(m)}${m.lastOrder ? `（L.O. ${m.lastOrder}）` : ''}`).join('<br>'),
+  '{{HOURS_LINES_EN}}': meals.map((m) => `${m.en} ${span(m)}${m.lastOrder ? ` (last order ${m.lastOrder})` : ''}`).join('<br>'),
+  // rows of the hours card
+  '{{HOURS_ROWS_JA}}': meals
+    .map((m) => `<div><dt>${m.ja}</dt><dd>${span(m)}${m.lastOrder ? `<small>L.O. ${m.lastOrder}</small>` : ''}</dd><dd class="closed">${closedJa(m.closed)}</dd></div>`)
+    .join('\n          '),
+  '{{HOURS_ROWS_EN}}': meals
+    .map((m) => `<div><dt>${m.en}</dt><dd>${span(m)}${m.lastOrder ? `<small>L.O. ${m.lastOrder}</small>` : ''}</dd><dd class="closed">${closedEn(m.closed)}</dd></div>`)
+    .join('\n          '),
+  '{{CLOSED_JA}}': summaryJa,
+  '{{CLOSED_EN}}': summaryEn,
+  '{{CLOSED_NOTE_EN}}': sameClosed ? closedEn(meals[0]?.closed ?? []) : `Closed: ${summaryEn}`,
+};
+
 // ---------- news ----------
+const NEWS_IMAGE = /^assets\/news\/[\w.-]+\.jpg$/;
 const news = readJson('data/news.json');
 if (!Array.isArray(news)) errors.push('news.json: 配列ではありません');
 const newsItems = (Array.isArray(news) ? news : [])
@@ -39,22 +102,29 @@ const newsItems = (Array.isArray(news) ? news : [])
     if ((n.title ?? '').length > 30) errors.push(`news[${i}]: タイトルが30文字を超えています`);
     if ((n.body ?? []).join('').length > 300) errors.push(`news[${i}]: 本文が300文字を超えています`);
     if (/https?:|www\./i.test(`${n.title} ${(n.body ?? []).join(' ')}`)) errors.push(`news[${i}]: URLは入れられません`);
+    if (n.image != null && !(NEWS_IMAGE.test(n.image) && fs.existsSync(path.join(SRC, n.image)))) {
+      errors.push(`news[${i}]: 画像がありません (${n.image})`);
+    }
     return true;
   })
   .sort((a, b) => (a.date < b.date ? 1 : -1))
   .filter((n) => !(daysAgo(n.date) > NEWS_MAX_AGE_DAYS))
   .slice(0, NEWS_MAX);
 
-// One line per notice (date + title); the body opens inline. No per-notice pages.
+// One line per notice (date + title). Tapping opens a popup (main.js) with the photo and text;
+// without JS the <details> simply opens in place. No per-notice pages.
 const renderNewsItem = (n) => {
   const paras = (n.body ?? []).filter((p) => p.trim());
   const head = `<time class="news-date" datetime="${esc(n.date)}">${fmtDate(esc(n.date))}</time><span class="news-title">${esc(n.title)}</span>`;
-  if (!paras.length) return `\n          <li class="news-item"><div class="news-head">${head}</div></li>`;
+  if (!paras.length && !n.image) return `\n          <li class="news-item"><div class="news-head">${head}</div></li>`;
+  const img = n.image
+    ? `<figure class="news-img"><img src="${esc(n.image)}" alt="" loading="lazy" decoding="async"></figure>`
+    : '';
   return `
-          <li class="news-item">
+          <li class="news-item${n.image ? ' has-img' : ''}">
             <details>
               <summary class="news-head">${head}</summary>
-              <div class="news-text">${paras.map((p) => `<p>${linkify(p.trim())}</p>`).join('')}</div>
+              <div class="news-text">${img}${paras.map((p) => `<p>${linkify(p.trim())}</p>`).join('')}</div>
             </details>
           </li>`;
 };
@@ -74,12 +144,22 @@ if (past.length) {
 }
 
 // ---------- menu ----------
+// Sections in this order, each under its own heading. An empty section is not shown at all.
+const MENU_GROUPS = {
+  main: { ja: 'お食事', en: 'Meals' },
+  morning: { ja: '朝定食', en: 'Breakfast', meal: 'morning' },
+  night: { ja: '夜', en: 'Dinner', meal: 'dinner' },
+};
 const menu = readJson('data/menu.json');
-const groups = Object.entries(menu);
-if (!groups.length) errors.push('menu.json: メニューがありません');
+for (const key of Object.keys(menu)) {
+  if (!MENU_GROUPS[key]) errors.push(`menu.json: 知らない区分です (${key})`);
+}
+const groups = Object.keys(MENU_GROUPS)
+  .map((key) => [key, menu[key] ?? { pages: [] }])
+  .filter(([, g]) => g.pages?.length);
+if (!groups.length) errors.push('menu.json: お品書きが1ページもありません');
 for (const [key, g] of groups) {
-  if (!g.pages?.length) errors.push(`menu.${key}: ページが0件です`);
-  for (const p of g.pages ?? []) {
+  for (const p of g.pages) {
     if (!fs.existsSync(path.join(SRC, p.src))) errors.push(`menu.${key}: 画像がありません (${p.src})`);
   }
 }
@@ -89,92 +169,32 @@ const thumbOf = (src) => {
 };
 
 // prefix: path from the page to the site root ("" for /, "../" for /en/)
-const renderPages = (g, prefix = '') =>
-  (g.pages ?? [])
+const renderPages = (g, label, prefix) =>
+  g.pages
     .map(
       (p) =>
-        `          <li><button type="button" data-full="${prefix}${esc(p.src)}"><img src="${prefix}${esc(thumbOf(p.src))}" alt="${esc(p.alt ?? g.label)}" width="520" height="736" loading="lazy" decoding="async"><span class="cap">${esc(p.alt ?? '')}</span></button></li>`
+        `          <li><button type="button" data-full="${prefix}${esc(p.src)}"><img src="${prefix}${esc(thumbOf(p.src))}" alt="${esc(p.alt || label)}" width="520" height="736" loading="lazy" decoding="async"><span class="cap">${esc(p.alt ?? '')}</span></button></li>`
     )
     .join('\n');
 
-// With a single menu group there is nothing to switch, so render it without tabs.
-const singleMenu = groups.length === 1;
-const renderMenu = (prefix = '') => singleMenu ? renderSingleMenu(groups[0], prefix) : `      <div class="menu-tabs" role="tablist" aria-label="お品書きの種類">
-${groups
-  .map(
-    ([key, g], i) =>
-      `        <button class="menu-tab" type="button" role="tab" id="tab-${key}" aria-controls="panel-${key}" aria-selected="${i === 0}"${i ? ' tabindex="-1"' : ''}>${esc(g.label)}</button>`
-  )
-  .join('\n')}
-      </div>
-${groups
-  .map(
-    ([key, g], i) => `      <div class="menu-panel" id="panel-${key}" role="tabpanel" aria-labelledby="tab-${key}"${i ? ' hidden' : ''}>
-${g.note ? `        <p class="menu-panel-note">${esc(g.note)}</p>
-` : ''}        <ul class="menu-grid">
-${renderPages(g, prefix)}
+// With a single section there is nothing to tell apart, so it gets no heading.
+const renderMenu = (lang, prefix) =>
+  groups
+    .map(([key, g]) => {
+      const meta = MENU_GROUPS[key];
+      const label = meta[lang];
+      const m = meta.meal && mealOf(meta.meal);
+      const heading =
+        groups.length > 1
+          ? `        <h3 class="menu-group-h" id="menu-${key}">${esc(label)}${m ? `<small>${span(m)}</small>` : ''}</h3>\n`
+          : '';
+      return `      <section class="menu-group"${heading ? ` aria-labelledby="menu-${key}"` : ''}>
+${heading}        <ul class="menu-grid">
+${renderPages(g, label, prefix)}
         </ul>
-      </div>`
-  )
-  .join('\n')}`;
-
-function renderSingleMenu([key, g], prefix) {
-  return `      <div class="menu-panel" id="panel-${key}">
-${g.note ? `        <p class="menu-panel-note">${esc(g.note)}</p>
-` : ''}        <ul class="menu-grid">
-${renderPages(g, prefix)}
-        </ul>
-      </div>`;
-}
-
-// ---------- hours (data/hours.json → both pages + structured data) ----------
-// The one place to change opening hours and closing days.
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-const DAY_JA = { Monday: '月', Tuesday: '火', Wednesday: '水', Thursday: '木', Friday: '金', Saturday: '土', Sunday: '日' };
-const hours = readJson('data/hours.json');
-for (const meal of ['lunch', 'dinner']) {
-  const h = hours[meal];
-  if (!h) { errors.push(`hours.json: ${meal} がありません`); continue; }
-  for (const k of ['open', 'close', 'lastOrder']) {
-    if (!/^\d{1,2}:\d{2}$/.test(h[k] ?? '')) errors.push(`hours.json: ${meal}.${k} の時刻が不正です (${h[k]})`);
-  }
-  if (!Array.isArray(h.closed) || h.closed.some((d) => !DAYS.includes(d))) {
-    errors.push(`hours.json: ${meal}.closed は ${DAYS.join(', ')} の配列にしてください`);
-    h.closed = [];
-  }
-  h.closed = DAYS.filter((d) => h.closed.includes(d)); // week order
-}
-const lunch = hours.lunch ?? { closed: [] };
-const dinner = hours.dinner ?? { closed: [] };
-// ["Tuesday","Wednesday"] → 火曜日・水曜日 / Tuesdays and Wednesdays
-const daysJa = (ds) => ds.map((d) => `${DAY_JA[d]}曜日`).join('・');
-const daysEn = (ds) => {
-  const p = ds.map((d) => `${d}s`);
-  return p.length < 2 ? p.join('') : `${p.slice(0, -1).join(', ')} and ${p.at(-1)}`;
-};
-const sameClosed = lunch.closed.join() === dinner.closed.join();
-const closedJa = (ds) => (ds.length ? `定休日　${daysJa(ds)}` : '定休日なし');
-const closedEn = (ds) => (ds.length ? `Closed on ${daysEn(ds)}` : 'Open every day');
-const summaryJa = sameClosed
-  ? daysJa(lunch.closed) || 'なし'
-  : `昼 ${daysJa(lunch.closed) || 'なし'}／夜 ${daysJa(dinner.closed) || 'なし'}`;
-const summaryEn = sameClosed
-  ? daysEn(lunch.closed) || 'None'
-  : `lunch ${daysEn(lunch.closed) || 'none'}, dinner ${daysEn(dinner.closed) || 'none'}`;
-const hoursText = {
-  '{{LUNCH}}': `${lunch.open} – ${lunch.close}`,
-  '{{LUNCH_LO}}': lunch.lastOrder,
-  '{{DINNER}}': `${dinner.open} – ${dinner.close}`,
-  '{{DINNER_LO}}': dinner.lastOrder,
-  '{{CLOSED_JA}}': summaryJa,
-  '{{CLOSED_LUNCH_JA}}': closedJa(lunch.closed),
-  '{{CLOSED_DINNER_JA}}': closedJa(dinner.closed),
-  '{{CLOSED_EN}}': summaryEn,
-  '{{CLOSED_NOTE_EN}}': sameClosed ? closedEn(lunch.closed) : `Closed: ${summaryEn}`,
-  '{{CLOSED_LUNCH_EN}}': closedEn(lunch.closed),
-  '{{CLOSED_DINNER_EN}}': closedEn(dinner.closed),
-};
-const openDays = (h) => DAYS.filter((d) => !h.closed.includes(d));
+      </section>`;
+    })
+    .join('\n');
 
 // ---------- structured data ----------
 const jsonld = {
@@ -197,10 +217,12 @@ const jsonld = {
   },
   geo: { '@type': 'GeoCoordinates', latitude: 34.38858, longitude: 131.20038 },
   sameAs: ['https://www.instagram.com/hamaya_senzaki/'],
-  openingHoursSpecification: [
-    { '@type': 'OpeningHoursSpecification', dayOfWeek: openDays(lunch), opens: lunch.open, closes: lunch.close },
-    { '@type': 'OpeningHoursSpecification', dayOfWeek: openDays(dinner), opens: dinner.open, closes: dinner.close },
-  ],
+  openingHoursSpecification: meals.map((m) => ({
+    '@type': 'OpeningHoursSpecification',
+    dayOfWeek: DAYS.filter((d) => !m.closed.includes(d)),
+    opens: m.open.padStart(5, '0'),
+    closes: m.close.padStart(5, '0'),
+  })),
 };
 
 // ---------- output ----------
@@ -218,11 +240,11 @@ const hreflang = [
   `<link rel="alternate" hreflang="en" href="${SITE}en/">`,
   `<link rel="alternate" hreflang="x-default" href="${SITE}">`,
 ].join('\n');
-const renderPage = (file, prefix, extra = {}) => {
+const renderPage = (file, lang, prefix, extra = {}) => {
   let out = fs
     .readFileSync(path.join(SRC, file), 'utf8')
     .replace('<!--HREFLANG-->', hreflang)
-    .replace('<!--MENU-->', renderMenu(prefix))
+    .replace('<!--MENU-->', renderMenu(lang, prefix))
     // NOINDEX=1 while the site is a preview, so search engines don't index the draft
     .replace('<!--ROBOTS-->', process.env.NOINDEX ? '<meta name="robots" content="noindex, nofollow">' : '')
     .replaceAll('{{VERSION}}', version);
@@ -235,11 +257,11 @@ const renderPage = (file, prefix, extra = {}) => {
   }
   return out;
 };
-const html = renderPage('index.html', '', {
+const html = renderPage('index.html', 'ja', '', {
   '<!--NEWS-->': newsHtml,
   '<!--JSONLD-->': `<script type="application/ld+json">${JSON.stringify(jsonld)}</script>`,
 });
-const htmlEn = renderPage('en/index.html', '../');
+const htmlEn = renderPage('en/index.html', 'en', '../');
 
 fs.rmSync(DIST, { recursive: true, force: true });
 fs.mkdirSync(DIST, { recursive: true });

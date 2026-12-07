@@ -48,6 +48,13 @@
   .busy { position:fixed; inset:0; background:rgba(255,255,255,.8); display:grid; place-items:center; z-index:8; font-weight:600; }
   .busy[hidden] { display:none; }
   .denied { max-width:480px; margin:60px auto; padding:0 16px; text-align:center; }
+  .group-h { font-size:16px; margin:26px 2px 10px; padding-bottom:6px; border-bottom:2px solid var(--ink); display:flex; justify-content:space-between; align-items:baseline; }
+  .group-h:first-child { margin-top:4px; }
+  .group-h .muted { font-weight:400; }
+  .group-empty { margin:0 2px 10px; }
+  select { font:inherit; font-size:14px; padding:6px 8px; border:1px solid #bbb; border-radius:6px; background:#fff; margin-bottom:8px; }
+  .photo img { display:block; width:100%; max-height:260px; object-fit:contain; background:var(--soft); border:1px solid var(--line); border-radius:6px; margin-bottom:8px; }
+  .news-item .thumb { width:48px; height:48px; object-fit:cover; border-radius:4px; border:1px solid var(--line); flex:none; }
   .help { font-size:13px; color:var(--sub); background:var(--bg); border:1px dashed var(--line); border-radius:8px; padding:10px 12px; margin-bottom:14px; }
 </style>
 </head>
@@ -88,6 +95,9 @@
           <textarea id="f-body" maxlength="<?= limits.body ?>"></textarea>
           <div class="count" data-for="f-body"></div>
           <p class="muted">リンク（URL）は入れられません。電話番号は自動でタップして電話できるようになります。</p>
+          <label>写真 <span class="muted">（1枚まで・なくてもかまいません）</span></label>
+          <div class="photo" id="f-photo"></div>
+          <input type="file" id="news-file" accept="image/*" hidden>
           <div class="row" style="margin-top:14px">
             <button class="btn primary" id="news-save">保存する</button>
             <button class="btn" id="news-cancel">やめる</button>
@@ -98,9 +108,8 @@
 
     <!-- お品書き -->
     <section class="panel" id="panel-menu" hidden>
-      <div class="help">写真の差し替え・追加・削除・並べ替えをしたら、最後に下の「保存する」を押してください。保存するまではホームページは変わりません。</div>
+      <div class="help">お品書きは「お食事・朝定食・夜」に分かれています。ページの区分は各ページの「区分」で変えられます。ページが1枚もない区分は、ホームページに表示されません。<br>写真の差し替え・追加・削除・並べ替えをしたら、最後に下の「保存する」を押してください。保存するまではホームページは変わりません。</div>
       <div id="pages"></div>
-      <button class="btn block" id="page-add">＋ ページを追加（写真を選ぶ）</button>
       <input type="file" id="file-input" accept="image/*" hidden>
     </section>
   </main>
@@ -117,9 +126,11 @@
 
 <script>
 const LIMITS = <?!= JSON.stringify(limits) ?>;
+const GROUPS = <?!= JSON.stringify(groups) ?>; // [{key, label}] in site order
 let state = { baseSha: null, news: [], pages: [], savedPages: [] };
 let editingIndex = -1; // -1 = new
-let fileTarget = null; // index to replace, or 'add'
+let editPhoto = null; // photo of the notice being edited: null, {src, url} (kept) or {data, preview} (new)
+let fileTarget = null; // index to replace, or {add: groupKey}
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]);
@@ -172,6 +183,7 @@ function renderNews() {
   if (!state.news.length) { list.innerHTML = '<p class="muted">お知らせはまだありません。</p>'; return; }
   list.innerHTML = state.news.map((n, i) => `
     <div class="card news-item">
+      ${n.imageUrl ? `<img class="thumb" src="${esc(n.imageUrl)}" alt="">` : ''}
       <div class="meta"><div class="date">${fmt(n.date)}</div><div class="title">${esc(n.title)}</div></div>
       <button class="btn small" data-edit="${i}">編集</button>
       <button class="btn small danger" data-del="${i}">削除</button>
@@ -196,6 +208,8 @@ function openEditor(i) {
   $('f-date').value = n.date;
   $('f-title').value = n.title;
   $('f-body').value = n.body;
+  editPhoto = n.image ? { src: n.image, url: n.imageUrl } : null;
+  renderPhoto();
   updateCounts();
   $('news-list-view').hidden = true;
   $('news-edit-view').hidden = false;
@@ -215,8 +229,38 @@ function updateCounts() {
 }
 ['f-title', 'f-body'].forEach((id) => $(id).addEventListener('input', updateCounts));
 
+function renderPhoto() {
+  $('f-photo').innerHTML = editPhoto
+    ? `<img src="${esc(editPhoto.preview || editPhoto.url)}" alt="">
+       <div class="row"><button class="btn small" type="button" data-photo="pick">写真を変える</button>
+       <button class="btn small danger" type="button" data-photo="remove">写真を外す</button></div>`
+    : `<button class="btn" type="button" data-photo="pick">＋ 写真を選ぶ</button>`;
+}
+$('f-photo').addEventListener('click', (e) => {
+  const a = e.target.dataset.photo;
+  if (a === 'pick') $('news-file').click();
+  if (a === 'remove') { editPhoto = null; renderPhoto(); }
+});
+$('news-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  if (!/^image\//.test(file.type)) return toast('画像ファイルを選んでください。', true);
+  busy(true, '写真を準備しています…');
+  try {
+    const full = await resize(file, 1600, 0.82);
+    editPhoto = { data: full.split(',')[1], preview: full };
+    renderPhoto();
+  } catch (err) {
+    toast('この写真は使えませんでした。別の写真を選んでください。', true);
+  } finally {
+    busy(false);
+  }
+});
+
 $('news-save').addEventListener('click', async () => {
-  const item = { date: $('f-date').value, title: $('f-title').value.trim(), body: $('f-body').value.trim() };
+  const item = { date: $('f-date').value, title: $('f-title').value.trim(), body: $('f-body').value.trim(),
+    image: editPhoto ? (editPhoto.data ? { data: editPhoto.data } : editPhoto.src) : '' };
   if (!item.date) return toast('日付を選んでください。', true);
   if (!item.title) return toast('タイトルを入力してください。', true);
   if (item.title.length > LIMITS.title) return toast(`タイトルは${LIMITS.title}文字までです。`, true);
@@ -230,9 +274,12 @@ $('news-save').addEventListener('click', async () => {
 async function saveNewsList(list, okMsg) {
   busy(true, '保存しています…');
   try {
-    const r = await call('saveNews', list, state.baseSha);
-    state.baseSha = r.sha;
-    state.news = list.slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    const payload = list.map((n) => ({ date: n.date, title: n.title, body: n.body, image: n.image || '' }));
+    await call('saveNews', payload, state.baseSha);
+    // re-read so new photos get their saved names (menu edits in progress are left alone)
+    const d = await call('loadData');
+    state.baseSha = d.baseSha;
+    state.news = d.news;
     renderNews();
     toast(okMsg);
     return true;
@@ -246,33 +293,61 @@ async function saveNewsList(list, okMsg) {
 
 // ---------- お品書き ----------
 function dirty() {
-  return JSON.stringify(state.pages.map((p) => [p.src || p.tmpId, p.alt])) !==
-         JSON.stringify(state.savedPages.map((p) => [p.src, p.alt]));
+  return JSON.stringify(state.pages.map((p) => [p.src || p.tmpId, p.alt, p.group])) !==
+         JSON.stringify(state.savedPages.map((p) => [p.src, p.alt, p.group]));
 }
+// state.pages is one list; each page carries its section (group). Shown section by section.
 function renderPages() {
-  const n = state.pages.length;
-  $('pages').innerHTML = state.pages.map((p, i) => `
+  const total = state.pages.length;
+  const full = total >= LIMITS.pages;
+  $('pages').innerHTML = GROUPS.map((g) => {
+    const idx = state.pages.map((p, i) => (p.group === g.key ? i : -1)).filter((i) => i >= 0);
+    const cards = idx.map((i, k) => {
+      const p = state.pages[i];
+      return `
     <div class="card page">
       <img src="${p.image ? p.preview : esc(p.thumb)}" alt="">
       <div>
-        <div class="no">${i + 1}ページ目${p.image ? '<span class="new">新しい写真</span>' : ''}</div>
+        <div class="no">${k + 1}ページ目${p.image ? '<span class="new">新しい写真</span>' : ''}</div>
         <input type="text" data-alt="${i}" value="${esc(p.alt)}" maxlength="${LIMITS.alt}" placeholder="ページ名（例：釜めし）">
+        <select data-group="${i}" aria-label="区分">${GROUPS.map((o) => `<option value="${o.key}"${o.key === p.group ? ' selected' : ''}>区分：${esc(o.label)}</option>`).join('')}</select>
         <div class="row">
-          <button class="btn small" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="上へ">↑</button>
-          <button class="btn small" data-down="${i}" ${i === n - 1 ? 'disabled' : ''} aria-label="下へ">↓</button>
+          <button class="btn small" data-up="${i}" ${k === 0 ? 'disabled' : ''} aria-label="上へ">↑</button>
+          <button class="btn small" data-down="${i}" ${k === idx.length - 1 ? 'disabled' : ''} aria-label="下へ">↓</button>
           <button class="btn small" data-replace="${i}">差し替え</button>
-          <button class="btn small danger" data-remove="${i}" ${n === 1 ? 'disabled' : ''}>削除</button>
+          <button class="btn small danger" data-remove="${i}" ${total === 1 ? 'disabled' : ''}>削除</button>
         </div>
       </div>
-    </div>`).join('');
-  $('page-add').disabled = n >= LIMITS.pages;
+    </div>`;
+    }).join('');
+    return `<h3 class="group-h">${esc(g.label)}<span class="muted">${idx.length}枚</span></h3>
+      ${idx.length ? cards : '<p class="muted group-empty">ページはありません（ホームページには表示されません）</p>'}
+      <button class="btn block" data-add="${g.key}" ${full ? 'disabled' : ''}>＋ ${esc(g.label)}にページを追加</button>`;
+  }).join('');
   $('savebar').hidden = !dirty();
 }
+$('pages').addEventListener('change', (e) => {
+  if (e.target.dataset.group === undefined) return;
+  // move the page to the end of the chosen section
+  const [p] = state.pages.splice(+e.target.dataset.group, 1);
+  p.group = e.target.value;
+  state.pages.push(p);
+  renderPages();
+});
 $('pages').addEventListener('click', (e) => {
   const d = e.target.dataset;
-  const move = (i, to) => { const a = state.pages; [a[i], a[to]] = [a[to], a[i]]; renderPages(); };
-  if (d.up !== undefined) move(+d.up, +d.up - 1);
-  if (d.down !== undefined) move(+d.down, +d.down + 1);
+  // swap with the neighbouring page of the same section
+  const move = (i, dir) => {
+    const a = state.pages;
+    let j = i + dir;
+    while (j >= 0 && j < a.length && a[j].group !== a[i].group) j += dir;
+    if (j < 0 || j >= a.length) return;
+    [a[i], a[j]] = [a[j], a[i]];
+    renderPages();
+  };
+  if (d.up !== undefined) move(+d.up, -1);
+  if (d.down !== undefined) move(+d.down, 1);
+  if (d.add !== undefined) { fileTarget = { add: d.add }; $('file-input').click(); }
   if (d.remove !== undefined) {
     if (!confirm(`${+d.remove + 1}ページ目を削除しますか？（保存するまで確定しません）`)) return;
     state.pages.splice(+d.remove, 1);
@@ -285,7 +360,6 @@ $('pages').addEventListener('input', (e) => {
   state.pages[+e.target.dataset.alt].alt = e.target.value;
   $('savebar').hidden = !dirty();
 });
-$('page-add').addEventListener('click', () => { fileTarget = 'add'; $('file-input').click(); });
 
 $('file-input').addEventListener('change', async (e) => {
   const file = e.target.files[0];
@@ -297,10 +371,11 @@ $('file-input').addEventListener('change', async (e) => {
     const full = await resize(file, 1600, 0.82);
     const thumb = await resize(file, 520, 0.78, true);
     const page = { image: { full: full.split(',')[1], thumb: thumb.split(',')[1] }, preview: thumb, tmpId: 'new-' + Date.now() };
-    if (fileTarget === 'add') {
-      state.pages.push({ ...page, alt: '' });
+    if (typeof fileTarget === 'object') {
+      state.pages.push({ ...page, alt: '', group: fileTarget.add });
     } else {
-      state.pages[fileTarget] = { ...page, alt: state.pages[fileTarget].alt };
+      const old = state.pages[fileTarget];
+      state.pages[fileTarget] = { ...page, alt: old.alt, group: old.group };
     }
     renderPages();
   } catch (err) {
@@ -344,7 +419,7 @@ $('menu-save').addEventListener('click', async () => {
   }
   busy(true, '保存しています…（写真が多いと少し時間がかかります）');
   try {
-    const payload = state.pages.map((p) => (p.image ? { image: p.image, alt: p.alt } : { src: p.src, alt: p.alt }));
+    const payload = state.pages.map((p) => (p.image ? { image: p.image, alt: p.alt, group: p.group } : { src: p.src, alt: p.alt, group: p.group }));
     await call('saveMenu', payload, state.baseSha);
     busy(false);
     await reload();

@@ -1,4 +1,5 @@
 {
+  "morning": { "open": "7:00", "close": "9:00", "closed": ["Tuesday"] },
   "lunch": { "open": "11:30", "close": "15:00", "lastOrder": "14:30", "closed": ["Tuesday"] },
   "dinner": { "open": "18:00", "close": "22:00", "lastOrder": "21:30", "closed": ["Tuesday"] }
 }
