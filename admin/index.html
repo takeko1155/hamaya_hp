@@ -48,6 +48,14 @@
   .busy { position:fixed; inset:0; background:rgba(255,255,255,.8); display:grid; place-items:center; z-index:8; font-weight:600; }
   .busy[hidden] { display:none; }
   .denied { max-width:480px; margin:60px auto; padding:0 16px; text-align:center; }
+  .check { display:inline-flex; align-items:center; gap:6px; font-weight:400; margin:0; }
+  .check.big { font-weight:600; font-size:16px; }
+  .check input { width:20px; height:20px; }
+  .times { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  .times > div:last-child { grid-column:1 / -1; }
+  input[type=time] { width:100%; font:inherit; padding:9px 10px; border:1px solid #bbb; border-radius:6px; background:#fff; }
+  .days { display:flex; flex-wrap:wrap; gap:8px 14px; }
+  .slot-body[hidden] { display:none; }
   .group-h { font-size:16px; margin:26px 2px 10px; padding-bottom:6px; border-bottom:2px solid var(--ink); display:flex; justify-content:space-between; align-items:baseline; }
   .group-h:first-child { margin-top:4px; }
   .group-h .muted { font-weight:400; }
@@ -73,6 +81,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" aria-selected="true" data-tab="news">お知らせ</button>
     <button role="tab" aria-selected="false" data-tab="menu">お品書き</button>
+    <button role="tab" aria-selected="false" data-tab="hours">営業時間</button>
   </nav>
 
   <main>
@@ -108,9 +117,18 @@
 
     <!-- お品書き -->
     <section class="panel" id="panel-menu" hidden>
-      <div class="help">お品書きは「お食事・朝定食・夜」に分かれています。ページの区分は各ページの「区分」で変えられます。ページが1枚もない区分は、ホームページに表示されません。<br>写真の差し替え・追加・削除・並べ替えをしたら、最後に下の「保存する」を押してください。保存するまではホームページは変わりません。</div>
+      <div class="help">お品書きは「お食事・朝・夜」に分かれています。ページの区分は各ページの「区分」で変えられます。ページが1枚もない区分は、ホームページに表示されません。<br>写真の差し替え・追加・削除・並べ替えをしたら、最後に下の「保存する」を押してください。保存するまではホームページは変わりません。</div>
       <div id="pages"></div>
       <input type="file" id="file-input" accept="image/*" hidden>
+    </section>
+
+    <!-- 営業時間 -->
+    <section class="panel" id="panel-hours" hidden>
+      <div class="help">ホームページの営業時間・定休日を変えられます。営業しない時間帯は「営業する」を外してください。<br>
+        臨時休業や連休のお休みは、ここではなく「お知らせ」でお知らせください。<br>
+        <b>Googleマップの営業時間は別です。</b>変えたときは Googleビジネスプロフィールでも直してください。</div>
+      <div id="hours"></div>
+      <button class="btn primary block" id="hours-save">営業時間を保存する</button>
     </section>
   </main>
 
@@ -127,7 +145,8 @@
 <script>
 const LIMITS = <?!= JSON.stringify(limits) ?>;
 const GROUPS = <?!= JSON.stringify(groups) ?>; // [{key, label}] in site order
-let state = { baseSha: null, news: [], pages: [], savedPages: [] };
+const MEALS = <?!= JSON.stringify(meals) ?>; // [{key, label}] opening-hours slots
+let state = { baseSha: null, news: [], pages: [], savedPages: [], hours: {} };
 let editingIndex = -1; // -1 = new
 let editPhoto = null; // photo of the notice being edited: null, {src, url} (kept) or {data, preview} (new)
 let fileTarget = null; // index to replace, or {add: groupKey}
@@ -160,8 +179,10 @@ async function reload() {
     state.news = d.news;
     state.pages = d.pages.map((p) => ({ ...p }));
     state.savedPages = d.pages.map((p) => ({ ...p }));
+    state.hours = d.hours;
     renderNews();
     renderPages();
+    renderHours();
   } catch (e) {
     toast('読み込めませんでした：' + errMsg(e), true);
   } finally {
@@ -175,7 +196,74 @@ document.querySelectorAll('.tabs button').forEach((b) =>
     document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
     $('panel-news').hidden = b.dataset.tab !== 'news';
     $('panel-menu').hidden = b.dataset.tab !== 'menu';
+    $('panel-hours').hidden = b.dataset.tab !== 'hours';
   }));
+
+// ---------- 営業時間 ----------
+const DAYS = [['Monday', '月'], ['Tuesday', '火'], ['Wednesday', '水'], ['Thursday', '木'], ['Friday', '金'], ['Saturday', '土'], ['Sunday', '日']];
+const pad = (t) => (t ? t.replace(/^(\d):/, '0$1:') : ''); // "7:00" → "07:00" for <input type=time>
+function renderHours() {
+  $('hours').innerHTML = MEALS.map((m) => {
+    const h = state.hours[m.key];
+    const on = !!h;
+    const v = h || { open: '', close: '', lastOrder: '', closed: [] };
+    return `
+    <div class="card hours-slot" data-meal="${m.key}">
+      <label class="check big"><input type="checkbox" data-on ${on ? 'checked' : ''}> ${esc(m.label)}も営業する</label>
+      <div class="slot-body" ${on ? '' : 'hidden'}>
+        <div class="times">
+          <div><label>開店</label><input type="time" data-k="open" value="${pad(v.open)}"></div>
+          <div><label>閉店</label><input type="time" data-k="close" value="${pad(v.close)}"></div>
+          <div><label>ラストオーダー <span class="muted">（なくてもよい）</span></label><input type="time" data-k="lastOrder" value="${pad(v.lastOrder)}"></div>
+        </div>
+        <label>定休日</label>
+        <div class="days">${DAYS.map(([d, ja]) => `<label class="check"><input type="checkbox" data-day="${d}" ${v.closed.includes(d) ? 'checked' : ''}>${ja}</label>`).join('')}</div>
+      </div>
+    </div>`;
+  }).join('');
+}
+$('hours').addEventListener('change', (e) => {
+  if (e.target.dataset.on === undefined) return;
+  e.target.closest('.hours-slot').querySelector('.slot-body').hidden = !e.target.checked;
+});
+function readHours() {
+  const out = {};
+  document.querySelectorAll('.hours-slot').forEach((el) => {
+    if (!el.querySelector('[data-on]').checked) return;
+    const val = (k) => el.querySelector(`[data-k="${k}"]`).value;
+    out[el.dataset.meal] = {
+      open: val('open'), close: val('close'), lastOrder: val('lastOrder'),
+      closed: [...el.querySelectorAll('[data-day]:checked')].map((c) => c.dataset.day),
+    };
+  });
+  return out;
+}
+$('hours-save').addEventListener('click', async () => {
+  const h = readHours();
+  if (!Object.keys(h).length) return toast('営業する時間帯を1つ以上選んでください。', true);
+  for (const m of MEALS) {
+    const v = h[m.key];
+    if (!v) continue;
+    if (!v.open || !v.close) return toast(`${m.label}：開店と閉店の時刻を入れてください。`, true);
+    if (v.open >= v.close) return toast(`${m.label}：閉店の時刻は開店より後にしてください。`, true);
+    if (v.lastOrder && !(v.open < v.lastOrder && v.lastOrder <= v.close)) return toast(`${m.label}：ラストオーダーは営業時間の中にしてください。`, true);
+    if (v.closed.length === 7) return toast(`${m.label}：毎日休みになっています。営業しないなら「営業する」を外してください。`, true);
+  }
+  if (!confirm('この営業時間でホームページを更新しますか？')) return;
+  busy(true, '保存しています…');
+  try {
+    await call('saveHours', h, state.baseSha);
+    const d = await call('loadData');
+    state.baseSha = d.baseSha;
+    state.hours = d.hours;
+    renderHours();
+    toast('保存しました。1〜2分でホームページに反映されます。Googleマップの営業時間も忘れずに直してください。');
+  } catch (e) {
+    toast(errMsg(e), true);
+  } finally {
+    busy(false);
+  }
+});
 
 // ---------- お知らせ ----------
 function renderNews() {

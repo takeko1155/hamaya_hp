@@ -3,7 +3,7 @@
  *
  * Google Apps Script の Web アプリ。開いた人の Google アカウントを確認し、
  * 許可された人だけが data/news.json・data/menu.json・メニュー画像・お知らせの写真を
- * GitHub に直接コミットできる。push で Cloudflare（Workers Builds）が動いてサイトに反映される。
+ * GitHub に直接コミットできる（営業時間 data/hours.json も）。push で Cloudflare（Workers Builds）が動いてサイトに反映される。
  *
  * スクリプト プロパティ:
  *   GITHUB_TOKEN  … takeko1155/hamaya_hp の Contents を読み書きできる fine-grained トークン
@@ -24,14 +24,23 @@ const COMMIT_IDENTITY = { name: 'hamaya-admin', email: 'takeko1155@users.noreply
 
 const NEWS_PATH = 'data/news.json';
 const MENU_PATH = 'data/menu.json';
+const HOURS_PATH = 'data/hours.json';
 const MENU_DIR = 'src/assets/menu'; // full images; thumbnails live in MENU_DIR/thumb
 const NEWS_DIR = 'src/assets/news'; // one optional photo per notice
 // Menu sections, in the order the site shows them. An empty section is hidden on the site.
 const MENU_GROUPS = [
   { key: 'main', label: 'お食事' },
-  { key: 'morning', label: '朝定食' },
+  { key: 'morning', label: '朝' },
   { key: 'night', label: '夜' },
 ];
+
+// Opening-hours slots, in display order. A slot that is switched off is left out of hours.json.
+const MEALS = [
+  { key: 'morning', label: '朝' },
+  { key: 'lunch', label: '昼' },
+  { key: 'dinner', label: '夜' },
+];
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
 const LIMITS = { newsMax: 30, title: 30, body: 300, pages: 30, alt: 30, imageBytes: 1.5 * 1024 * 1024 };
 
@@ -46,6 +55,7 @@ function doGet() {
   t.limits = LIMITS;
   t.siteUrl = SITE_URL;
   t.groups = MENU_GROUPS;
+  t.meals = MEALS;
   return t
     .evaluate()
     .setTitle('浜屋 ホームページ管理')
@@ -58,6 +68,7 @@ function loadData() {
   const head = headCommit_();
   const news = JSON.parse(readFile_(NEWS_PATH, head.sha));
   const menu = JSON.parse(readFile_(MENU_PATH, head.sha));
+  const hours = JSON.parse(readFile_(HOURS_PATH, head.sha));
   const raw = `https://raw.githubusercontent.com/${REPO}/${head.sha}/src/`;
   const pages = [];
   for (const g of MENU_GROUPS) {
@@ -81,6 +92,7 @@ function loadData() {
       imageUrl: n.image ? raw + n.image : '',
     })),
     pages,
+    hours,
   };
 }
 
@@ -186,6 +198,50 @@ function saveMenu(pages, baseSha) {
   changes.push({ path: MENU_PATH, text: JSON.stringify(menu, null, 2) + '\n' });
   const sha = commit_(baseSha, `お品書きを更新（${editor}）`, changes);
   return { ok: true, sha };
+}
+
+/**
+ * Replace the opening hours.
+ * @param {Object<string, {open:string, close:string, lastOrder?:string, closed:string[]}|null>} hours
+ *   keyed by MEALS key; null (or missing) = not open in that slot. Times are "HH:MM".
+ */
+function saveHours(hours, baseSha) {
+  const editor = assertAllowed_();
+  const out = {};
+  for (const m of MEALS) {
+    const h = hours && hours[m.key];
+    if (!h) continue;
+    const open = time_(h.open, `${m.label}の開店`);
+    const close = time_(h.close, `${m.label}の閉店`);
+    if (minutes_(open) >= minutes_(close)) throw new Error(`${m.label}：閉店の時刻は開店より後にしてください。`);
+    const slot = { open, close };
+    if (h.lastOrder) {
+      const lo = time_(h.lastOrder, `${m.label}のラストオーダー`);
+      if (!(minutes_(open) < minutes_(lo) && minutes_(lo) <= minutes_(close))) {
+        throw new Error(`${m.label}：ラストオーダーは営業時間の中にしてください。`);
+      }
+      slot.lastOrder = lo;
+    }
+    if (!Array.isArray(h.closed) || h.closed.some((d) => DAYS.indexOf(d) < 0)) throw new Error(`${m.label}：定休日が正しくありません。`);
+    if (h.closed.length === DAYS.length) throw new Error(`${m.label}：毎日休みになっています。営業しない時間帯は「営業する」を外してください。`);
+    slot.closed = DAYS.filter((d) => h.closed.indexOf(d) >= 0);
+    out[m.key] = slot;
+  }
+  if (!Object.keys(out).length) throw new Error('営業する時間帯を1つ以上選んでください。');
+  const text = JSON.stringify(out, null, 2) + '\n';
+  const sha = commit_(baseSha, `営業時間を更新（${editor}）`, [{ path: HOURS_PATH, text }]);
+  return { ok: true, sha };
+}
+
+/** "07:30" / "7:30" → "7:30" (hours without a leading zero, as shown on the site). */
+function time_(v, what) {
+  const m = /^(\d{1,2}):([0-5]\d)$/.exec(String(v || ''));
+  if (!m || +m[1] > 24) throw new Error(`${what}の時刻を入れてください。`);
+  return `${+m[1]}:${m[2]}`;
+}
+function minutes_(t) {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + m;
 }
 
 // ---------- validation helpers ----------

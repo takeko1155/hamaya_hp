@@ -28,25 +28,30 @@ const todayJst = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 const daysAgo = (iso) => (Date.parse(todayJst) - Date.parse(iso)) / 86400e3;
 
 // ---------- hours (data/hours.json → both pages + structured data) ----------
-// The one place to change opening hours and closing days. morning is optional.
+// The one place to change opening hours and closing days (the admin screen edits it too).
+// Each of morning / lunch / dinner may be left out (= not open then); at least one is needed.
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const DAY_JA = { Monday: '月', Tuesday: '火', Wednesday: '水', Thursday: '木', Friday: '金', Saturday: '土', Sunday: '日' };
 const MEALS = [
-  { key: 'morning', ja: '朝', en: 'Breakfast', optional: true },
+  { key: 'morning', ja: '朝', en: 'Breakfast' },
   { key: 'lunch', ja: '昼', en: 'Lunch' },
   { key: 'dinner', ja: '夜', en: 'Dinner' },
 ];
 const hours = readJson('data/hours.json');
 const meals = [];
+const minutes = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
 for (const m of MEALS) {
   const h = hours[m.key];
-  if (!h) {
-    if (!m.optional) errors.push(`hours.json: ${m.key} がありません`);
-    continue;
-  }
+  if (!h) continue;
+  const bad = [];
   for (const k of ['open', 'close', 'lastOrder']) {
     if (k === 'lastOrder' && h[k] == null) continue; // last order is optional
-    if (!/^\d{1,2}:\d{2}$/.test(h[k] ?? '')) errors.push(`hours.json: ${m.key}.${k} の時刻が不正です (${h[k]})`);
+    if (!/^\d{1,2}:[0-5]\d$/.test(h[k] ?? '') || minutes(h[k]) > 24 * 60) bad.push(k);
+  }
+  if (bad.length) errors.push(`hours.json: ${m.key}.${bad.join(', ')} の時刻が不正です`);
+  else if (minutes(h.open) >= minutes(h.close)) errors.push(`hours.json: ${m.key} の閉店が開店より前です`);
+  else if (h.lastOrder != null && !(minutes(h.open) < minutes(h.lastOrder) && minutes(h.lastOrder) <= minutes(h.close))) {
+    errors.push(`hours.json: ${m.key} のラストオーダーが営業時間の外です`);
   }
   if (!Array.isArray(h.closed) || h.closed.some((d) => !DAYS.includes(d))) {
     errors.push(`hours.json: ${m.key}.closed は ${DAYS.join(', ')} の配列にしてください`);
@@ -54,6 +59,7 @@ for (const m of MEALS) {
   }
   meals.push({ ...m, ...h, closed: DAYS.filter((d) => h.closed.includes(d)) }); // week order
 }
+if (!meals.length) errors.push('hours.json: 営業する時間帯が1つもありません');
 const mealOf = (key) => meals.find((m) => m.key === key);
 const span = (m) => `${m.open} – ${m.close}`;
 
@@ -147,7 +153,7 @@ if (past.length) {
 // Sections in this order, each under its own heading. An empty section is not shown at all.
 const MENU_GROUPS = {
   main: { ja: 'お食事', en: 'Meals' },
-  morning: { ja: '朝定食', en: 'Breakfast', meal: 'morning' },
+  morning: { ja: '朝', en: 'Breakfast', meal: 'morning' },
   night: { ja: '夜', en: 'Dinner', meal: 'dinner' },
 };
 const menu = readJson('data/menu.json');
