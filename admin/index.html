@@ -145,6 +145,19 @@
   <div class="busy" id="busy" hidden>保存しています…</div>
 
 <script>
+// Show any script error on the page itself (also catches a broken main script below).
+window.onerror = function (msg, src, line, col) {
+  var box = document.getElementById('script-error');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'script-error';
+    box.className = 'card load-error';
+    document.querySelector('main').prepend(box);
+  }
+  box.textContent = '画面のエラー：' + msg + '（' + line + '行目 ' + col + '文字目）';
+};
+</script>
+<script>
 const LIMITS = <?!= JSON.stringify(limits) ?>;
 const GROUPS = <?!= JSON.stringify(groups) ?>; // [{key, label}] in site order
 const MEALS = <?!= JSON.stringify(meals) ?>; // [{key, label}] opening-hours slots
@@ -339,7 +352,7 @@ $('news-file').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  if (!/^image\//.test(file.type)) return toast('画像ファイルを選んでください。', true);
+  if (String(file.type).indexOf('image/') !== 0) return toast('画像ファイルを選んでください。', true);
   busy(true, '写真を準備しています…');
   try {
     const full = await resize(file, 1600, 0.82);
@@ -459,7 +472,7 @@ $('file-input').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  if (!/^image\//.test(file.type)) return toast('画像ファイルを選んでください。', true);
+  if (String(file.type).indexOf('image/') !== 0) return toast('画像ファイルを選んでください。', true);
   busy(true, '写真を準備しています…');
   try {
     const full = await resize(file, 1600, 0.82);
